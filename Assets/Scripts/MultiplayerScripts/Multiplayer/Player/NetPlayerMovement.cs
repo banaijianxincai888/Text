@@ -70,6 +70,9 @@ namespace ns.Net
         private float currentMouseX;
         private Vector3 velocity;
 
+        private Coroutine forcedMoveCoroutine;
+        public bool IsForcedMoving => forcedMoveCoroutine != null;
+
         private void Awake()
         {
             if (core == null) core = GetComponent<NetPlayerCore>();
@@ -178,6 +181,13 @@ namespace ns.Net
 
         public void UpdateMoveAnimAndRootMotion(bool allowIdleRootMotion = false)
         {
+            if (IsForcedMoving)
+            {
+                core.anim.applyRootMotion = false;
+                return;
+            }
+
+
             // 使用 Animator 内置阻尼插值，替代单机版复杂的 ChangeAnimFloat 协程
             core.anim.SetFloat(HashHor, horizontal, animDampTime, Time.deltaTime);
             core.anim.SetFloat(HashVer, vertical, animDampTime, Time.deltaTime);
@@ -277,6 +287,58 @@ namespace ns.Net
             StaminaNormalized = nextStamina;
             IsExhausted = nextExhausted;
             OnStaminaChanged?.Invoke(StaminaNormalized, IsExhausted);
+        }
+
+        public void PlayForcedMove(Vector3 worldOffset, float duration, string endAnimTrigger = null)
+        {
+            if (!IsOwner || core == null || !isActiveAndEnabled) return;
+
+            if (forcedMoveCoroutine != null)
+                StopCoroutine(forcedMoveCoroutine);
+
+            forcedMoveCoroutine = StartCoroutine(ForcedMoveRoutine(worldOffset, duration, endAnimTrigger));
+        }
+
+        private IEnumerator ForcedMoveRoutine(Vector3 worldOffset, float duration, string endAnimTrigger)
+        {
+            core.isAniming = true;
+            if (core.controller != null) core.controller.enabled = false;
+            if (core.anim != null) core.anim.applyRootMotion = false;
+
+            Vector3 start = transform.position;
+            Vector3 end = start + worldOffset;
+
+            if (duration > 0f)
+            {
+                float elapsed = 0f;
+                while (elapsed < duration)
+                {
+                    if (core == null || !core.IsSpawned)
+                    {
+                        forcedMoveCoroutine = null;
+                        yield break;
+                    }
+
+                    elapsed += Time.deltaTime;
+                    transform.position = Vector3.Lerp(start, end, Mathf.Clamp01(elapsed / duration));
+                    yield return null;
+                }
+            }
+
+            if (core == null || !core.IsSpawned)
+            {
+                forcedMoveCoroutine = null;
+                yield break;
+            }
+
+            transform.position = end;
+
+            if (!string.IsNullOrEmpty(endAnimTrigger) && core.netAnim != null)
+                core.netAnim.SetTrigger(endAnimTrigger);
+
+            if (core.controller != null) core.controller.enabled = true;
+            core.isAniming = false;
+            forcedMoveCoroutine = null;
         }
     }
 }

@@ -20,6 +20,9 @@ namespace ns.Net
         // 哨兵值：Host 的 ClientId 永远是 0，ulong 不能为 null/-1，故用 ulong.MaxValue 表达“在地上无人搬运”
         private const ulong EmptyId = ulong.MaxValue;
 
+        [Header("Visuals")]
+        public PlayerMountType carryMount = PlayerMountType.CarryBox;
+
         /// <summary>
         /// 当前搬运该箱子的玩家 ClientId（Server 权威，全员可读）
         /// </summary>
@@ -93,8 +96,8 @@ namespace ns.Net
             if (player.IsDeath.Value || carrierClientId.Value != NetworkManager.LocalClientId) return false;
 
             // 从 NetPlayerCore 读取统一管理的落点挂点，未配置时回退到角色身前
-            Transform dropTF = player.dropBoxTF;
-            Vector3 dropPos = dropTF != null ? dropTF.position : player.transform.position + player.transform.forward;
+            Transform dropTF = player.playerVisible != null ? player.playerVisible.DropPoint : player.transform;
+            Vector3 dropPos = dropTF.position;
             Quaternion dropRot = dropTF != null ? dropTF.rotation : player.transform.rotation;
 
             RequestDropRpc(dropPos, dropRot);
@@ -181,7 +184,7 @@ namespace ns.Net
         /// </summary>
         public void OnClientBound(NetPlayerCore player)
         {
-            player?.SetCarryBoxVisible(true);
+            player.playerVisible?.SetMountActive(carryMount, true);
         }
 
         /// <summary>
@@ -189,7 +192,7 @@ namespace ns.Net
         /// </summary>
         public void OnClientUnbound(NetPlayerCore player)
         {
-            player?.SetCarryBoxVisible(false);
+            player.playerVisible?.SetMountActive(carryMount,false);
         }
     }
 }

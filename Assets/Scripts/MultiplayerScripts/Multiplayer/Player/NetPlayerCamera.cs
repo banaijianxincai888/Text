@@ -135,6 +135,11 @@ namespace ns.Net
         public void ControlFollowCamera(bool isActive)
         {
             if (!IsOwner || followCamera == null) return;
+            if (!isActive)
+            {
+                bool inTrans = core != null && core.anim != null && core.anim.IsInTransition(0);
+                Debug.LogWarning($"[FollowCam -> 0] InTransition={inTrans}\n{System.Environment.StackTrace}");
+            }
 
             followCamera.Priority = isActive ? FollowCamPriority : 0;
             followCamera.enabled = isActive;

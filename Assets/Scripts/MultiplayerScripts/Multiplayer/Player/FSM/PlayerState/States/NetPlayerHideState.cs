@@ -32,19 +32,13 @@ namespace ns.Net
             Core.anim.SetFloat(NetPlayerMovement.HashTurn, 0f);
 
             // 4. 面向 INetHideoutOccupiable 子接口查询藏身点类型，完全不耦合具体的 NetHideout 类
-            HideoutType type = Core.CurrentOccupiable is INetHideoutOccupiable hideout
-                ? hideout.HideoutType
-                : HideoutType.Cabinet;
 
-            animBoolName = type switch
-            {
-                HideoutType.Desk => Core.animPara.hideDeskAnim,
-                HideoutType.Cabinet => Core.animPara.hideCabinetAnim,
-                _ => string.Empty
-            };
+            Core.anim.SetBool(Core.animPara.isCaught, false);
+            animBoolName = Core.CurrentOccupiable is INetHideoutOccupiable hideout
+            ? hideout.GetHideAnimPara(Core.animPara)
+            : string.Empty;
+            Core.anim.SetBool(animBoolName,true);
 
-            if (!string.IsNullOrEmpty(animBoolName))
-                Core.anim.SetBool(animBoolName, true);
         }
 
         public override void UpdateState()

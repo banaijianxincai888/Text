@@ -3,6 +3,7 @@ using System.Collections;
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.Animations.Rigging;
+using WebSocketSharp;
 
 namespace ns.Net
 {
@@ -75,6 +76,7 @@ namespace ns.Net
 
         public void CancelCameraFollow()
         {
+          
             if (!IsOwner || core == null) return;
 
             // 防御守卫：若玩家仍处于躲藏或死亡状态，禁止提前切回基础相机
@@ -94,6 +96,8 @@ namespace ns.Net
         {
             ExitAnim();
             CancelCameraFollow();
+            if (core != null && core.IsOwner && core.anim != null)
+                core.anim.SetBool(core.animPara.isCaught, false);
         }
 
         // ============================================================

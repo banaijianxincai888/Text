@@ -1,50 +1,45 @@
-using Unity.Netcode;
-using UnityEngine;
 using UnityEngine.InputSystem;
 
 namespace ns.Net
 {
     /// <summary>
-    /// 联机玩家离散按键分发器（对标单机 PlayerInputEvent）
-    /// 只负责按 IsOwner 绑定/解绑按键，并将输入意图分发给对应的业务模块
+    /// 联机玩家离散按键分发器（纯 C# 类，不挂载预制体，镜像 NetPlayerFSM）
+    /// 由 NetPlayerCore 持有并在 IsOwner 的 OnNetworkSpawn / OnNetworkDespawn 中配对调用 Bind / Unbind
     /// </summary>
-    public class NetPlayerInputEvent : NetworkBehaviour
+    public sealed class NetPlayerInputEvent
     {
-        public NetPlayerCore core;
+        private readonly NetPlayerCore core;
+        private bool isBound;
 
-        private void Awake()
+        public NetPlayerInputEvent(NetPlayerCore core)
         {
-            if (core == null) core = GetComponent<NetPlayerCore>();
+            this.core = core;
         }
 
-        public override void OnNetworkSpawn()
+        /// <summary>仅由 Owner 在 OnNetworkSpawn 中调用</summary>
+        public void Bind()
         {
-            if (!IsOwner)
-            {
-                // 【重要】远程代理禁止订阅任何本地输入事件，防止队友角色响应本机键盘按键
-                enabled = false;
-                return;
-            }
-
-            // NetPlayerCore.Awake() 已创建 InputActions，OnNetworkSpawn 时可安全订阅
-            // 【重要生命周期说明】Unity 保证同预制体上所有脚本的 Awake() 全部执行完后，NGO 才会调用 OnNetworkSpawn()
-            // 且 New Input System 允许在 InputActions.Player.Enable() 之前或之后订阅事件，因此不受两个脚本的 OnNetworkSpawn 先后顺序影响
-            if (core == null || core.InputActions == null) return;
+            if (isBound || core == null || core.InputActions == null) return;
 
             var playerMap = core.InputActions.Player;
             playerMap.Interact.performed += OnInteractPerformed;
             playerMap.Drop.performed += OnDropBoxPerformed;
             playerMap.ExitTrap.performed += OnExitTrapPerformed;
 
-            // 后续扩展只需在这里按职责继续挂钩，无需改动其他业务类：
+            // 后续扩展按键继续在此挂钩：
             // playerMap.NightVision.performed += OnNightVisionPerformed;
             // playerMap.ChangeBattery.performed += OnChangeBatteryPerformed;
+
+            isBound = true;
         }
 
-        public override void OnNetworkDespawn()
+        /// <summary>在 OnNetworkDespawn / OnDestroy 中调用，确保成对解绑防幽灵回调</summary>
+        public void Unbind()
         {
-            // 【重要】必须与 OnNetworkSpawn 成对解绑事件，避免角色销毁或断线重连后引发幽灵回调与内存泄漏
-            if (!IsOwner || core?.InputActions == null) return;
+            if (!isBound) return;
+            isBound = false;
+
+            if (core == null || core.InputActions == null) return;
 
             var playerMap = core.InputActions.Player;
             playerMap.Interact.performed -= OnInteractPerformed;
@@ -53,8 +48,7 @@ namespace ns.Net
         }
 
         /// <summary>
-        /// 公共输入前置拦截
-        /// 【改动点】新增 IsAnyModalOpen 校验：打开暂停菜单、死亡界面或解谜界面时，禁止按键穿透触发底层交互/丢箱子
+        /// 公共输入前置拦截：动画锁、死亡或任意模态弹窗开启时阻止按键穿透
         /// </summary>
         private bool CanProcessInput()
         {
@@ -62,17 +56,17 @@ namespace ns.Net
             return core != null && !core.isAniming && !core.IsDeath.Value && !isModalOpen;
         }
 
-        // ===== 按键职责各自独立（彻底面向 INetOccupiable 接口多态分发，零具体物品耦合） =====
+        // ===== 按键职责各自独立（面向 INetOccupiable / 子接口多态分发）=====
 
         private void OnInteractPerformed(InputAction.CallbackContext ctx)
         {
             if (!CanProcessInput()) return;
 
-            // 1. 优先询问当前占用物是否消费交互键（例如躲藏中按 E 直接向柜子申请退出，无需准星射线）
+            // 1. 优先询问当前占用物是否消费交互键（如躲藏中按 E 申请出柜）
             if (core.CurrentOccupiable != null && core.CurrentOccupiable.TryHandleInteractInput(core))
                 return;
 
-            // 2. 若当前占用物锁定了世界交互（如躲藏或中陷阱），禁止向其他物体发射射线
+            // 2. 若当前占用物锁定了世界交互，禁止向其他物体发射射线
             if (core.IsWorldInteractBlocked) return;
 
             core.interactor?.TryInteractTarget();
@@ -81,18 +75,14 @@ namespace ns.Net
         private void OnDropBoxPerformed(InputAction.CallbackContext ctx)
         {
             if (!CanProcessInput()) return;
-
-            // 【架构定稿】通过接口多态分发丢弃意图：
-            // NetBox 重写此方法执行丢箱子，其他占用物走接口默认实现自动忽略，输入层完全不认识具体物品类
             core.CurrentOccupiable?.TryHandleDropInput(core);
         }
 
-
         private void OnExitTrapPerformed(InputAction.CallbackContext ctx)
         {
-            if(!CanProcessInput()) return;
-            
-            if(core.CurrentOccupiable is INetTrapOccupiable trapOccupiable)
+            if (!CanProcessInput()) return;
+
+            if (core.CurrentOccupiable is INetTrapOccupiable trapOccupiable)
             {
                 trapOccupiable.TryHandleExitTrap(core);
             }

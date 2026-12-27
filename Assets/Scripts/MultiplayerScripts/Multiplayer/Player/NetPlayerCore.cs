@@ -19,10 +19,6 @@ namespace ns.Net
         public static NetPlayerCore Local { get; private set; }
         public static readonly Dictionary<ulong, NetPlayerCore> OnlinePlayers = new();
 
-        [Header("Visuals & Sockets")]
-        [SerializeField] private SkinnedMeshRenderer headRenderer;
-        public GameObject carryBoxVisual; // 玩家手里拿着的箱子视觉模型（默认取消勾选激活）
-        public Transform dropBoxTF;       // 与 carryBoxVisual 放一起，统一管理箱子挂点
 
         [Header("Components")]
         public Animator anim;
@@ -31,7 +27,9 @@ namespace ns.Net
         public NetPlayerMovement movement;
         public NetPlayerCamera playerCamera;
         public NetPlayerInteractor interactor;
-        public NetPlayerInputEvent inputEvent;
+
+        public NetPlayerVisible playerVisible;
+
 
         public NetPlayerBag bag;
 
@@ -39,6 +37,8 @@ namespace ns.Net
 
         // 【新增】统一由 Core 持有并管理 C# 输入表生命周期，替代 Unity 的 PlayerInput 组件
         public InputSystemAutoGenerate InputActions { get; private set; }
+        public NetPlayerInputEvent InputEvent {  get; private set; }
+
 
         //  顶部新增 using System; 并在字典下方新增 2 个静态生命周期事件：
         public static event Action<NetPlayerCore> OnLocalPlayerSpawned;
@@ -101,15 +101,14 @@ namespace ns.Net
             if (movement == null) movement = GetComponent<NetPlayerMovement>();
             if (playerCamera == null) playerCamera = GetComponentInChildren<NetPlayerCamera>();
             if (interactor == null) interactor = GetComponent<NetPlayerInteractor>();
-            if (inputEvent == null) inputEvent = GetComponent<NetPlayerInputEvent>();
             if (bag == null) bag = GetComponent<NetPlayerBag>();
             if(animEvent == null) animEvent = GetComponent<NetPlayerAnimEvent>();
-
-            // 防御性初始化：确保手部箱子模型默认隐藏
-            if (carryBoxVisual != null) carryBoxVisual.SetActive(false);
-
+            if(playerVisible == null) playerVisible = GetComponentInChildren<NetPlayerVisible>();
+        
+            
             // 提前在 Awake 实例化（先不 Enable），保证其他子组件在 OnNetworkSpawn 订阅事件时绝不为 null
             InputActions = new InputSystemAutoGenerate();
+            InputEvent = new NetPlayerInputEvent(this);
         }
 
         // 【联机改动点 7】OnNetworkSpawn 取代单机版的 Start() 作为网络初始化入口
@@ -124,15 +123,16 @@ namespace ns.Net
                 // 分支 A：这是“本机玩家自己操控”的角色
                 Local = this;
                 InputActions.Player.Enable(); // 仅本机玩家启用输入表
+                InputEvent.Bind();
                 SetLocalComponents(true);
-                SetLocalHeadShadowsOnly(true); // 本机：隐藏头部模型，仅保留阴影
+                playerVisible.SetLocalHeadShadowsOnly(IsOwner); // 本机：隐藏头部模型，仅保留阴影
             }
             else
             {
                 // 分支 B：这是“其他玩家在本机上的远程镜像 (Proxy)”
                 // 必须关闭它的输入、移动脚本和虚拟相机，否则队友加入时会抢占你的屏幕视角并响应你的按键
                 SetLocalComponents(false);
-                SetLocalHeadShadowsOnly(false); // 远程镜像：正常显示头部与阴影
+                playerVisible.ClearAllVisuals(); // 远程镜像：正常显示头部与阴影
 
                 // 【联机改动点 8：极高频面试考点】远程镜像必须强制关闭 RootMotion！
                 // 原因：NetworkAnimator 会驱动远程角色播放走路动画，如果开启 RootMotion，动画位移会和
@@ -159,6 +159,7 @@ namespace ns.Net
                 // 先通知所有 HUD 解绑事件并清空画面，再禁用输入表，防止幽灵回调
                 OnLocalPlayerDespawned?.Invoke(this);
                 InputActions?.Player.Disable();
+                InputEvent?.Unbind();
             }
 
             // 【重要顺序】先在 Server 端释放当前占用的场景物（掉箱子、释柜坑、复位陷阱一网打尽），再从在线表移除自身
@@ -181,26 +182,6 @@ namespace ns.Net
             InputActions?.Dispose();
         }
 
-        /// <summary>
-        /// 控制头部是否仅投射阴影（后续切第三人称被抓相机时可传 false 恢复显示头部）
-        /// </summary>
-        public void SetLocalHeadShadowsOnly(bool shadowsOnly)
-        {
-            if (headRenderer == null) return;
-
-            headRenderer.shadowCastingMode = shadowsOnly
-                ? ShadowCastingMode.ShadowsOnly
-                : ShadowCastingMode.On;
-        }
-
-        /// <summary>
-        /// 控制手里举着的箱子视觉模型显隐（由 NetBox.OnClientBound / OnClientUnbound 在全端调用）
-        /// </summary>
-        public void SetCarryBoxVisible(bool visible)
-        {
-            if (carryBoxVisual != null)
-                carryBoxVisual.SetActive(visible);
-        }
 
         /// <summary>
         /// 【Server 权威统一绑定入口】将玩家绑定到任意 INetOccupiable，或传 null 解除占用
@@ -271,25 +252,10 @@ namespace ns.Net
             if (movement != null) movement.enabled = isLocal;
             if (playerCamera != null) playerCamera.enabled = isLocal;
             if (interactor != null) interactor.enabled = isLocal;
-            if (inputEvent != null) inputEvent.enabled = isLocal;
             // 【重要】严禁在此禁用 animEvent！远程镜像需要靠 NetPlayerAnimEvent 同步响应柜门开合与 3D 音效，
             // Owner 专属逻辑（如 isAniming、切跟随相机）已在 NetPlayerAnimEvent 内部用 IsOwner 严格隔离
         }
 
-        // 供后续 Host 端 AI 攻击或陷阱结算调用的死亡接口
-        public void ServerKill()
-        {
-            // 【联机改动点 10】写权限为 Server 的网络变量，修改前必须校验 IsServer，否则客户端调用会直接抛异常
-            if (!IsServer || IsDeath.Value) return;
-
-            // 若死前被任意场景物占用（抱箱子、躲柜子、踩捕熊夹），通过多态协议一键善后并清空槽位
-            if (CurrentOccupiable != null)
-            {
-                CurrentOccupiable.ServerForceRelease(this);
-                ServerSetOccupation(null);
-            }
-
-            IsDeath.Value = true;
-        }
+       
     }
 }

@@ -17,6 +17,8 @@ namespace ns.Net
     public interface INetHideoutOccupiable : INetOccupiable
     {
         HideoutType HideoutType { get; }
+
+        string GetHideAnimPara(AnimPara animPara);
         void OpenDoor();
         void CloseDoor();
     }

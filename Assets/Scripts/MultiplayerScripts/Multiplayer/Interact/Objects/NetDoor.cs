@@ -25,6 +25,10 @@ namespace ns.Net
         public Transform kickPointFront;
         public Transform kickPointBack;
 
+        [Header("AI Detection")]
+        [Tooltip("AI 正面朝向门的最大夹角（对齐单机 Door.cs 的 halfAngle）")]
+        public float aiDetectHalfAngle = 30f;
+
         [Header("Shake Config (与单机一致)")]
         public float amplitude = 3f;
         public float frequency = 10f;
@@ -276,6 +280,61 @@ namespace ns.Net
                 NetPlayerCore.Local.netAnim.SetTrigger(trigger);
         }
 
-      
+
+        private void OnTriggerEnter(Collider other) => TryRegisterAIBlockedDoor(other);
+
+        // 兜底：若 AI 先进入触发区再转身正对关闭的门，OnTriggerStay 可补捕获（已写入黑板时 O(1) 早退）
+        private void OnTriggerStay(Collider other) => TryRegisterAIBlockedDoor(other);
+
+        private void TryRegisterAIBlockedDoor(Collider other)
+        {
+            if (!IsServer || IsOpen || isLock.Value || isAIInteract.Value) return;
+
+            NetEnemyCore enemy = other.GetComponentInParent<NetEnemyCore>();
+            if (enemy == null || !enemy.IsSpawned || !enemy.IsActiveInWorld.Value) return;
+            if (enemy.Blackboard.Has<NetDoor>()) return;
+
+            Vector3 aiPos = enemy.transform.position;
+            Vector3 aiForward = enemy.transform.forward;
+            aiForward.y = 0f;
+            if (aiForward.sqrMagnitude < 0.0001f) return;
+            aiForward.Normalize();
+
+            Vector3 doorPos = center != null ? center.position : transform.position;
+            Vector3 toDoor = doorPos - aiPos;
+            toDoor.y = 0f;
+            float distToDoor = toDoor.magnitude;
+            if (distToDoor < 0.001f) return;
+            toDoor /= distToDoor;
+
+            // 铁律 1 & 2：追击中若直接看见目标、或目标不在门后（在身侧/身后/比门更近），转身蹭门不触发踢门
+            if (enemy.Blackboard.TryGet(out EnemyTargetFact target) && target.IsChasing && target.IsTargetValid)
+            {
+                if (target.IsInSight) return;
+
+                Vector3 toPlayer = target.Target.transform.position - aiPos;
+                toPlayer.y = 0f;
+                float distToPlayer = toPlayer.magnitude;
+                if (distToPlayer < distToDoor || (distToPlayer > 0.001f && Vector3.Dot(toDoor, toPlayer / distToPlayer) < 0.3f))
+                    return;
+            }
+
+            float threshold = Mathf.Cos(aiDetectHalfAngle * Mathf.Deg2Rad);
+            if (Vector3.Dot(aiForward, toDoor) >= threshold)
+            {
+                // 只写入事实，不在此处锁 isAIInteract（由 NetKickDoor 真正开始踢门时上锁）
+                enemy.Blackboard.Set(this);
+            }
+        }
+
+        private void OnTriggerExit(Collider other)
+        {
+            if (!IsServer || isAIInteract.Value) return;
+
+            NetEnemyCore enemy = other.GetComponentInParent<NetEnemyCore>();
+            if (enemy != null)
+                enemy.Blackboard.RemoveIfMatch(this);
+        }
+
     }
 }
